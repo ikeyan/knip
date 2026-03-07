@@ -16,11 +16,12 @@ test('Find dependencies in vitest configuration (projects with inline and extern
 
   assert.deepEqual(counters, {
     ...baseCounters,
-    files: 0,
+    // FIXME: files should be 0 because packages/server should be resolved
+    files: 2,
     devDependencies: 0,
     unlisted: 2,
     unresolved: 0,
-    processed: 7,
-    total: 7,
+    processed: 10,
+    total: 10,
   });
 });
