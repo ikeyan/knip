@@ -10,6 +10,7 @@ export default {
         },
       },
       'packages/*/vitest.config.e2e.ts',
+      'packages/server',
     ],
     coverage: {
       enabled: false,
