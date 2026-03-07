@@ -24,7 +24,7 @@ const mocks = ['**/__mocks__/**/*.[jt]s?(x)'];
 
 const entry = ['**/*.{bench,test,test-d,spec,spec-d}.?(c|m)[jt]s?(x)', ...mocks];
 
-const findConfigDependencies = (localConfig: ViteConfig, options: PluginOptions, vitestRoot: string) => {
+const findConfigDependencies = (localConfig: ViteConfig, options: PluginOptions, vitestRoot: string): Input[] => {
   const { configFileDir: dir } = options;
   const testConfig = localConfig.test;
 
@@ -44,22 +44,20 @@ const findConfigDependencies = (localConfig: ViteConfig, options: PluginOptions,
 
   const setupFiles = [testConfig.setupFiles ?? []]
     .flat()
-    .map(specifier => ({ ...toDeferResolve(specifier), dir: vitestRoot }));
-  const globalSetup = [testConfig.globalSetup ?? []].flat().map(specifier => ({ ...toDeferResolve(specifier), dir }));
+    .map((specifier): Input => ({ ...toDeferResolve(specifier), dir: vitestRoot }));
+  const globalSetup = [testConfig.globalSetup ?? []]
+    .flat()
+    .map((specifier): Input => ({ ...toDeferResolve(specifier), dir }));
 
   const workspaceDependencies: Input[] = [];
-  if (testConfig.workspace !== undefined) {
-    for (const workspaceConfig of testConfig.workspace) {
-      workspaceDependencies.push(...findConfigDependencies(workspaceConfig, options, vitestRoot));
-    }
+  for (const workspaceConfig of testConfig.workspace ?? []) {
+    workspaceDependencies.push(...findConfigDependencies(workspaceConfig, options, vitestRoot));
   }
 
   const projectsDependencies: Input[] = [];
-  if (testConfig.projects !== undefined) {
-    for (const projectConfig of testConfig.projects) {
-      if (typeof projectConfig !== 'string') {
-        projectsDependencies.push(...findConfigDependencies(projectConfig, options, vitestRoot));
-      }
+  for (const projectConfig of testConfig.projects ?? []) {
+    if (typeof projectConfig !== 'string') {
+      projectsDependencies.push(...findConfigDependencies(projectConfig, options, vitestRoot));
     }
   }
 
@@ -76,36 +74,37 @@ const findConfigDependencies = (localConfig: ViteConfig, options: PluginOptions,
 
 const getConfigs = async (localConfig: ViteConfigOrFn | VitestWorkspaceConfig) => {
   const configs: ViteConfig[] = [];
-  for (const config of [localConfig].flat()) {
-    if (config && typeof config !== 'string') {
-      if (typeof config === 'function') {
-        for (const command of ['dev', 'serve', 'build'] as COMMAND[]) {
-          for (const mode of ['development', 'production'] as MODE[]) {
-            const cfg = await config({ command, mode, ssrBuild: undefined });
-            configs.push(cfg);
-            if (cfg.test?.projects) {
-              for (const project of cfg.test.projects) {
-                if (typeof project !== 'string') {
-                  configs.push(project);
-                }
-              }
-            }
+  for (const configOrFn of [localConfig].flat()) {
+    if (configOrFn && typeof configOrFn !== 'string') {
+      if (typeof configOrFn === 'function') {
+        for (const command of ['dev', 'serve', 'build'] satisfies COMMAND[]) {
+          for (const mode of ['development', 'production'] satisfies MODE[]) {
+            const config = await configOrFn({ command, mode, ssrBuild: undefined });
+            configs.push(config);
           }
         }
       } else {
-        configs.push(config);
-        if (config.test?.projects) {
-          for (const project of config.test.projects) {
-            if (typeof project !== 'string') {
-              configs.push(project);
-            }
-          }
-        }
+        configs.push(configOrFn);
       }
     }
   }
-  return configs;
+  return configs.flatMap(config => iterateInlineConfigs(config));
 };
+function iterateInlineConfigs(config: ViteConfig) {
+  const projects = config.test?.projects ?? [];
+  return [config, ...projects.filter(project => typeof project !== 'string')];
+}
+function iterateProjectGlobs(config: ViteConfig) {
+  const projects = config.test?.projects ?? [];
+  return projects.filter(project => typeof project === 'string');
+}
+async function iterateProjectFiles(config: ViteConfig, options: PluginOptions) {
+  const projectGlobs = iterateProjectGlobs(config);
+  const projectFilesList = await Promise.all(
+    projectGlobs.map(projectGlob => _glob({ cwd: options.cwd, patterns: [projectGlob], gitignore: false }))
+  );
+  return projectFilesList.flat();
+}
 
 export const resolveConfig: ResolveConfig<ViteConfigOrFn | VitestWorkspaceConfig> = async (localConfig, options) => {
   const inputs = new Set<Input>();
@@ -115,19 +114,8 @@ export const resolveConfig: ResolveConfig<ViteConfigOrFn | VitestWorkspaceConfig
   const configs = await getConfigs(localConfig);
 
   for (const cfg of configs) {
-    if (cfg.test?.projects) {
-      for (const project of cfg.test.projects) {
-        if (typeof project === 'string') {
-          const projectFiles = await _glob({
-            cwd: options.cwd,
-            patterns: [project],
-            gitignore: false,
-          });
-          for (const projectFile of projectFiles) {
-            inputs.add(toConfig('vitest', projectFile, { containingFilePath: options.configFilePath }));
-          }
-        }
-      }
+    for (const projectFile of await iterateProjectFiles(cfg, options)) {
+      inputs.add(toConfig('vitest', projectFile, { containingFilePath: options.configFilePath }));
     }
   }
 
